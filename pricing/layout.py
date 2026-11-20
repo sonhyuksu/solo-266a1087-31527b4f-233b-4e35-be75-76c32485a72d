@@ -454,3 +454,114 @@ def make_decision(grid, item, kind, target_key=None):
         "overlap_cells": overlap_keys,
     }
 
+
+
+# ---------------------------------------------------------------------------
+# Cell annotations for OCR evaluation
+# ---------------------------------------------------------------------------
+
+def pixel_rect(rect):
+    """Round a cell rectangle to whole pixel edges (half-up).
+
+    The OCR coordinates and the ruling lines share the page coordinate
+    system, so each edge is rounded independently.  The result may be empty,
+    inverted or outside the image; callers must reject such a rectangle.
+    """
+    return tuple(int(math.floor(float(value) + 0.5)) for value in rect)
+
+
+def pixel_key(rect):
+    return "|".join(str(int(value)) for value in rect)
+
+
+def crop_problem(rect, width, height):
+    """Why a rounded pixel rectangle cannot be cut, or None when it can."""
+    left, top, right, bottom = rect
+    if right <= left or bottom <= top:
+        return "单元格四舍五入到像素后没有面积，无法裁图"
+    if width <= 0 or height <= 0:
+        return "尚未上传原图，无法裁图"
+    if left < 0 or top < 0 or right > width or bottom > height:
+        return "单元格四舍五入到像素后越出原图边界，无法裁图"
+    return None
+
+
+def annotation_state(record, rect, pixel_hash):
+    """State of the saved transcription for a cell.
+
+    ``none``: no transcription was ever entered for this cell.
+    ``valid``: the crop range and its pixels are exactly what the human saw,
+    so the text is reused.
+    ``stale``: a transcription exists but the crop range or pixels changed;
+    the human must look again and re-enter it.
+
+    Only the rounded rectangle and the pixels count: re-saving the same page
+    image under a different file name or PNG metadata keeps the text.
+    """
+    if record is None:
+        return "none"
+    if record.get("crop_key") != pixel_key(rect):
+        return "stale"
+    if record.get("pixel_hash") != (pixel_hash or ""):
+        return "stale"
+    return "valid"
+
+
+def make_annotation(item, crop_key, text, pixel_hash):
+    """Validate a human transcription for one cell.
+
+    The submitted crop key must equal the current rounded pixel rectangle
+    derived from the saved lines, and the submitted pixel hash must equal the
+    hash of the current crop — i.e. the human must have looked at exactly
+    this cut-out.  A mismatch means the page or the lines changed between
+    preview and save, and the entry is refused.
+    """
+    if not item.get("annotatable"):
+        raise LayoutError(item.get("issue") or "该格子无法裁图，不能标注")
+    if crop_key != item["crop_key"]:
+        raise LayoutError(
+            "裁切范围已变化，请重新查看该格子后再保存",
+            [f"预览时为 {crop_key}，当前为 {item['crop_key']}"],
+        )
+    if pixel_hash != item.get("preview_hash"):
+        raise LayoutError(
+            "格内像素已变化，请重新查看该格子后再保存",
+            ["预览与当前裁片的像素哈希不一致"],
+        )
+    text = (text or "").strip()
+    if len(text) > 5000:
+        raise LayoutError("原文过长（上限 5000 字）")
+    return {"crop_key": item["crop_key"], "text": text, "pixel_hash": pixel_hash}
+
+
+def select_pack_cells(cell_items, box_items):
+    """Cells that belong in the review ZIP.
+
+    A cell is packed only when its annotation is valid and it has no area
+    overlap with any box still awaiting review (pending or stale).  Overlap
+    is tested on the saved ruling lines, independent of human decisions.
+    """
+    waiting = {item["box_id"] for item in box_items
+               if item["status"] in ("pending", "stale")}
+    selected = []
+    for cell in cell_items:
+        if cell["annotation_state"] != "valid":
+            continue
+        if set(cell["overlapping_box_ids"]) & waiting:
+            continue
+        selected.append(cell)
+    return selected
+
+
+def ocr_text_for_cell(evaluated, row, col):
+    """OCR text the current placement rules put in one cell.
+
+    Uses the evaluated boxes, so manually assigned boxes contribute to their
+    chosen cell exactly as they do to the price-list CSV, and excluded boxes
+    contribute nothing.  Text is concatenated in reading order (top to
+    bottom, same visual line left to right).
+    """
+    placed = [item for item in evaluated
+              if item["status"] in ("assigned_auto", "assigned_manual")
+              and item["row"] == row and item["col"] == col]
+    return "".join(item["text"] for item in reading_order(placed))

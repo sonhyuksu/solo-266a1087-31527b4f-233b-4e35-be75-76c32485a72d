@@ -43,3 +43,40 @@ CREATE TABLE IF NOT EXISTS decisions (
     created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     PRIMARY KEY (job_id, box_id)
 );
+
+-- One original page image per job.  The PNG is stored in canonical form
+-- (RGB or RGBA, re-encoded) so that identical pixels always decode to the
+-- same byte buffer, independent of the uploaded file's metadata.
+CREATE TABLE IF NOT EXISTS page_images (
+    job_id      INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    filename    TEXT    NOT NULL,
+    width       INTEGER NOT NULL,
+    height      INTEGER NOT NULL,
+    mode        TEXT    NOT NULL,
+    pixel_sha   TEXT    NOT NULL,
+    data        BLOB    NOT NULL,
+    updated_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- Human transcription of the paper original for one grid cell.
+--
+-- The identity of an annotation is the crop itself: `crop_key` is the rounded
+-- pixel rectangle ("x1|y1|x2|y2") and `pixel_hash` hashes exactly those crop
+-- pixels the human looked at.  Keying by the crop (rather than by a row/column
+-- index) means that inserting a line above a cell, or restoring an earlier
+-- grid, keeps a transcription usable as long as the same pixels are cut the
+-- same way.  `row_no`/`col_no` record the last position the text was saved
+-- from, so a cell whose crop changed can still show the old text as "需重标".
+CREATE TABLE IF NOT EXISTS cell_annotations (
+    job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    crop_key    TEXT    NOT NULL,
+    row_no      INTEGER NOT NULL,
+    col_no      INTEGER NOT NULL,
+    image_sha   TEXT    NOT NULL DEFAULT '',
+    pixel_hash  TEXT    NOT NULL,
+    text        TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (job_id, crop_key)
+);
+CREATE INDEX IF NOT EXISTS idx_annotations_job ON cell_annotations(job_id);

@@ -146,3 +146,74 @@ def clear_decision(connection, job_id, box_id):
         "DELETE FROM decisions WHERE job_id = ? AND box_id = ?", (job_id, box_id)
     )
     connection.commit()
+
+
+# ---------------------------------------------------------------------------
+# Page image
+# ---------------------------------------------------------------------------
+
+def set_image(connection, job_id, filename, width, height, mode, pixel_sha, data):
+    connection.execute(
+        "INSERT INTO page_images"
+        " (job_id, filename, width, height, mode, pixel_sha, data, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+        " ON CONFLICT (job_id) DO UPDATE SET"
+        " filename = excluded.filename, width = excluded.width,"
+        " height = excluded.height, mode = excluded.mode,"
+        " pixel_sha = excluded.pixel_sha, data = excluded.data,"
+        " updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        (job_id, filename, width, height, mode, pixel_sha, data),
+    )
+    connection.commit()
+
+
+def get_image(connection, job_id):
+    row = connection.execute(
+        "SELECT * FROM page_images WHERE job_id = ?", (job_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def get_image_summary(connection, job_id):
+    row = connection.execute(
+        "SELECT job_id, filename, width, height, mode, pixel_sha, updated_at"
+        " FROM page_images WHERE job_id = ?", (job_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# Cell annotations (identity = the crop rectangle)
+# ---------------------------------------------------------------------------
+
+def get_annotations(connection, job_id):
+    """All annotations of a job as a list of rows."""
+    rows = connection.execute(
+        "SELECT * FROM cell_annotations WHERE job_id = ? ORDER BY row_no, col_no",
+        (job_id,),
+    ).fetchall()
+    return _rows_to_dicts(rows)
+
+
+def set_annotation(connection, job_id, crop_key, row_no, col_no,
+                   image_sha, pixel_hash, text):
+    connection.execute(
+        "INSERT INTO cell_annotations"
+        " (job_id, crop_key, row_no, col_no, image_sha, pixel_hash, text)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (job_id, crop_key) DO UPDATE SET"
+        " row_no = excluded.row_no, col_no = excluded.col_no,"
+        " image_sha = excluded.image_sha, pixel_hash = excluded.pixel_hash,"
+        " text = excluded.text,"
+        " updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        (job_id, crop_key, row_no, col_no, image_sha, pixel_hash, text),
+    )
+    connection.commit()
+
+
+def clear_annotation(connection, job_id, crop_key):
+    connection.execute(
+        "DELETE FROM cell_annotations WHERE job_id = ? AND crop_key = ?",
+        (job_id, crop_key),
+    )
+    connection.commit()

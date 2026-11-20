@@ -14,6 +14,10 @@
   const horizontalInput = document.getElementById("horizontal-input");
   const lineError = document.getElementById("line-error");
   const applyButton = document.getElementById("apply-lines");
+  const cellGrid = document.getElementById("cell-grid");
+  const cellEditor = document.getElementById("cell-editor");
+  const cellsSummary = document.getElementById("cells-summary");
+  const packLink = document.getElementById("pack-link");
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   const STATUS_COLORS = {
@@ -38,6 +42,9 @@
   let selectedId = null;
   let bounds = { minX: 0, minY: 0, maxX: 1, maxY: 1 };
   let dragging = null;
+  let selectedCell = null;          // {row, col} of the cell being annotated
+  let cellModal = null;             // {row, col, cropKey, cropSha, ...}
+  let pageImageUrl = "";            // server URL for the page image
 
   // ---------------------------------------------------------------- helpers
   function el(name, attrs) {
@@ -100,6 +107,11 @@
       minX = Math.min(minX, box.x1); minY = Math.min(minY, box.y1);
       maxX = Math.max(maxX, box.x2); maxY = Math.max(maxY, box.y2);
     });
+    if (state.image) {
+      minX = Math.min(minX, 0); minY = Math.min(minY, 0);
+      maxX = Math.max(maxX, state.image.width);
+      maxY = Math.max(maxY, state.image.height);
+    }
     draft.h.forEach(function (y) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); });
     draft.v.forEach(function (x) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); });
     if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 800; maxY = 1000; }
@@ -122,6 +134,26 @@
     bg.setAttribute("y", bounds.minY);
     bg.setAttribute("width", width);
     bg.setAttribute("height", height);
+
+    const pageImage = document.getElementById("page-image");
+    if (state.image) {
+      const wanted = "/jobs/" + jobId + "/image.png?v=" + encodeURIComponent(
+        state.image.pixel_sha || "");
+      if (pageImageUrl !== wanted) pageImageUrl = wanted;
+      // `href` covers modern browsers; the xlink form covers older SVG.
+      pageImage.setAttribute("href", pageImageUrl);
+      pageImage.setAttributeNS("http://www.w3.org/1999/xlink", "href",
+                               pageImageUrl);
+      pageImage.setAttribute("x", 0);
+      pageImage.setAttribute("y", 0);
+      pageImage.setAttribute("width", state.image.width);
+      pageImage.setAttribute("height", state.image.height);
+      pageImage.style.display = "";
+    } else {
+      pageImage.removeAttribute("href");
+      pageImage.removeAttributeNS("http://www.w3.org/1999/xlink", "href");
+      pageImage.style.display = "none";
+    }
 
     gridLayer.innerHTML = "";
     boxLayer.innerHTML = "";
@@ -310,9 +342,32 @@
     document.getElementById("pending-notice").hidden = !state.pending;
     document.getElementById("pending-count").textContent = state.pending;
 
+    cellsSummary.textContent = state.grid_valid
+      ? "有效标注 " + state.annotated_count + " 格" +
+        (state.stale_annotation_count
+          ? " · 待重标 " + state.stale_annotation_count + " 格" : "") +
+        " · 可打包 " + state.packable_count + " 格"
+      : "格线无效，暂不能标注";
+
+    const packable = state.can_pack && state.packable_count > 0;
+    if (packable) {
+      packLink.className = "button primary";
+      packLink.setAttribute("href", "/jobs/" + jobId + "/export-pack.zip");
+      packLink.removeAttribute("aria-disabled");
+      packLink.removeAttribute("title");
+    } else {
+      packLink.className = "button disabled";
+      packLink.removeAttribute("href");
+      packLink.setAttribute("aria-disabled", "true");
+      packLink.setAttribute(
+        "title", "至少有一个标注有效且不与待核框重叠的格子后才能下载");
+    }
+
     const dirty = !draftMatchesState();
     applyButton.classList.toggle("primary", dirty);
     applyButton.textContent = dirty ? "应用格线 *" : "应用格线";
+    const draftWarning = document.getElementById("cell-draft-warning");
+    if (draftWarning) draftWarning.hidden = !dirty;
   }
 
   // ------------------------------------------------------------- inspector
@@ -410,14 +465,226 @@
     }).then(applyState).catch(fail);
   }
 
+  // --------------------------------------------------------------- cells
+  // The cell panel is the OCR-review surface: pick a cell cut from the saved
+  // lines, look at the crop, type the paper original.  Only the saved grid is
+  // used here — a line draft on the canvas is applied first, otherwise the
+  // crop would not correspond to any saved state.
+  function findCell(row, col) {
+    return (state.cells || []).find(function (cell) {
+      return cell.row === row && cell.col === col;
+    });
+  }
+
+  const ANNOTATION_LABELS = {
+    none: "未标注",
+    valid: "标注有效",
+    stale: "裁切已变化，需重标",
+  };
+
+  function renderCells() {
+    cellGrid.innerHTML = "";
+    if (!state.grid_valid || !state.cells.length) {
+      cellGrid.innerHTML = '<p class="muted">格线确认后显示格子。</p>';
+      return;
+    }
+    if (!state.image) {
+      cellGrid.innerHTML = '<p class="muted">上传原图后可以查看裁片并标注。</p>';
+      return;
+    }
+    const rows = state.cells.reduce(function (max, cell) {
+      return Math.max(max, cell.row + 1);
+    }, 0);
+    const cols = state.cells.reduce(function (max, cell) {
+      return Math.max(max, cell.col + 1);
+    }, 0);
+    cellGrid.style.gridTemplateColumns = "repeat(" + cols + ", minmax(0, 1fr))";
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        const cell = findCell(row, col);
+        const button = document.createElement("button");
+        // `cell.annotation_state` and `cell.text` are refreshed by every
+        // applyState, so the panel never shows a stale crop status.
+        button.type = "button";
+        button.className = "cell-tile";
+        button.dataset.row = String(row);
+        button.dataset.col = String(col);
+        button.dataset.cropKey = cell ? cell.crop_key : "";
+        if (!cell) {
+          button.disabled = true;
+          cellGrid.appendChild(button);
+          continue;
+        }
+        if (cell.annotation_state) button.classList.add(cell.annotation_state);
+        if (!cell.annotatable) button.classList.add("blocked");
+        if (selectedCell && selectedCell.row === row && selectedCell.col === col) {
+          button.classList.add("sel");
+        }
+        const label = document.createElement("span");
+        label.className = "cell-tile-label";
+        label.textContent = "第 " + (row + 1) + " 行 · " + (cell.column_label || "");
+        button.appendChild(label);
+        const state_ = document.createElement("span");
+        state_.className = "cell-tile-state";
+        state_.textContent = cell.annotatable
+          ? (ANNOTATION_LABELS[cell.annotation_state] || cell.annotation_state)
+          : "不可标注";
+        button.appendChild(state_);
+        if (cell.text) {
+          const preview = document.createElement("span");
+          preview.className = "cell-tile-text";
+          preview.textContent = cell.text;
+          button.appendChild(preview);
+        }
+        button.addEventListener("click", function () {
+          if (draftMatchesState()) {
+            selectCell(row, col);
+            return;
+          }
+          // The crop must come from the saved lines; applying the draft first
+          // keeps preview and annotation on one and the same state.
+          window.alert("画布上有未应用的格线改动。请先“应用格线”，再查看格子裁片。");
+        });
+        cellGrid.appendChild(button);
+      }
+    }
+  }
+
+  function selectCell(row, col) {
+    const cell = findCell(row, col);
+    if (!cell) return;
+    selectedCell = { row: row, col: col };
+    renderCells();
+    openCell(cell);
+  }
+
+  function openCell(cell) {
+    cellModal = null;
+    cellEditor.innerHTML = '<p class="muted">正在读取裁片…</p>';
+    request("/api/jobs/" + jobId + "/cells/" + cell.row + "/" + cell.col)
+      .then(function (data) {
+        cellModal = data;
+        renderCellEditor();
+      })
+      .catch(function (error) {
+        cellEditor.innerHTML = '<p class="error">' + escapeHtml(error.message) +
+          "</p>";
+      });
+  }
+
+  function renderCellEditor() {
+    const data = cellModal;
+    if (!data) {
+      cellEditor.innerHTML = '<p class="muted">点选一个格子查看裁片。</p>';
+      return;
+    }
+    const parts = [
+      "<h3>第 " + (data.row + 1) + " 行 · " +
+        escapeHtml(data.column_label || data.column) + "</h3>",
+      '<dl class="kv">',
+      "<dt>裁切范围</dt><dd>" + escapeHtml(data.crop_key) + "</dd>",
+      '<dt>像素校验</dt><dd class="mono">' +
+        escapeHtml((data.crop_sha || "").slice(0, 16) || "—") + "</dd>",
+      "<dt>状态</dt><dd>" + escapeHtml(
+        ANNOTATION_LABELS[data.annotation_state] || data.annotation_state) + "</dd>",
+      "</dl>",
+    ];
+    if (!data.annotatable) {
+      parts.push('<p class="notice bad">' + escapeHtml(
+        data.issue || "该格子无法裁图，不能标注") + "</p>");
+      cellEditor.innerHTML = parts.join("");
+      return;
+    }
+    parts.push('<div class="crop-preview"><img alt="裁片" src="/api/jobs/' +
+      jobId + "/cells/" + data.row + "/" + data.col + "/crop.png?v=" +
+      encodeURIComponent(data.crop_sha) + '"></div>');
+    if (data.annotation_state === "stale") {
+      parts.push('<p class="notice warn">裁切范围或像素与标注时不一致，' +
+        "请重新查看裁片后录入纸面原文。</p>");
+    }
+    parts.push('<label class="annotation-field">纸面原文' +
+      '<textarea id="cell-text" rows="4" maxlength="5000"></textarea></label>');
+    parts.push('<div class="cell-actions">');
+    parts.push('<button type="button" class="primary" id="save-annotation">保存原文</button>');
+    if (data.annotation_state !== "none") {
+      parts.push('<button type="button" class="danger" id="clear-annotation">' +
+        "清除标注</button>");
+    }
+    parts.push("</div>");
+    parts.push('<p class="muted annotation-note">保存时会核对裁切范围与像素；' +
+      "任一变化都会拒绝保存并提示重新查看。</p>");
+    cellEditor.innerHTML = parts.join("");
+
+    const cropImage = cellEditor.querySelector(".crop-preview img");
+    if (cropImage) {
+      // A crop that fails to load must not look like an empty page; say so
+      // and keep saving disabled for it.
+      cropImage.addEventListener("error", function () {
+        const box = cellEditor.querySelector(".crop-preview");
+        box.classList.add("failed");
+        box.textContent = "裁片加载失败，请刷新后重新查看该格子";
+        const save = document.getElementById("save-annotation");
+        if (save) save.disabled = true;
+      });
+    }
+
+    const textarea = document.getElementById("cell-text");
+    // For a stale annotation the old text is pre-filled so a re-entry can
+    // start from it, but it is not reused until saved against this crop.
+    textarea.value = data.text || data.previous_text || "";
+    document.getElementById("save-annotation").addEventListener("click", function () {
+      saveAnnotation(textarea.value);
+    });
+    const clear = document.getElementById("clear-annotation");
+    if (clear) {
+      clear.addEventListener("click", function () {
+        request("/api/jobs/" + jobId + "/cells/" + data.row + "/" +
+                data.col + "/annotation", { method: "DELETE" })
+          .then(applyState)
+          .catch(fail);
+      });
+    }
+  }
+
+  function saveAnnotation(text) {
+    const data = cellModal;
+    if (!data) return;
+    request("/api/jobs/" + jobId + "/cells/" + data.row + "/" +
+            data.col + "/annotation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        crop_key: data.crop_key,
+        crop_sha: data.crop_sha,
+        text: text,
+      }),
+    }).then(applyState).catch(function (error) {
+      window.alert(error.message);
+      // The crop changed under the editor; reload the cell so the human is
+      // looking at the current cut-out before retrying.
+      openCell(findCell(data.row, data.col) || data);
+    });
+  }
+
   // ------------------------------------------------------------- state sync
   function applyState(next) {
+    const previousSha = state && state.image ? state.image.pixel_sha : "";
     state = next;
     draft = { h: next.horizontal.slice(), v: next.vertical.slice() };
+    if (!next.image || next.image.pixel_sha !== previousSha) pageImageUrl = "";
     if (selectedId && !selectedBox()) selectedId = null;
+    if (selectedCell && !findCell(selectedCell.row, selectedCell.col)) {
+      selectedCell = null;
+      cellModal = null;
+    }
     render();
     renderInspector();
+    renderCells();
     updatePreview();
+    if (selectedCell) {
+      const cell = findCell(selectedCell.row, selectedCell.col);
+      if (cell) openCell(cell);
+    }
   }
 
   function updatePreview() {

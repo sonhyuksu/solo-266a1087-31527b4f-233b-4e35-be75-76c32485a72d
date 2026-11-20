@@ -5,6 +5,9 @@
   <a class="button{% if state.can_export %} primary{% else %} disabled{% endif %}"
      id="download-link"
      {% if state.can_export %}href="{{ url_for('export_csv', job_id=job.id) }}"{% else %}title="没有待核框后才可下载" aria-disabled="true"{% endif %}>下载三列 CSV</a>
+  <a class="button{% if state.can_pack and state.packable_count %} primary{% else %} disabled{% endif %}"
+     id="pack-link"
+     {% if state.can_pack and state.packable_count %}href="{{ url_for('export_pack', job_id=job.id) }}"{% else %}title="至少有一个标注有效且不与待核框重叠的格子后才能下载" aria-disabled="true"{% endif %}>下载核对包 ZIP</a>
 {% endblock %}
 
 {% block content %}
@@ -15,11 +18,31 @@
       <span class="muted" id="status-counts"></span>
     </div>
     <form method="post" action="{{ url_for('job_delete', job_id=job.id) }}"
-          onsubmit="return confirm('删除任务 {{ job.id }} 及其全部框和格线？');">
+          onsubmit="return confirm('删除任务 {{ job.id }} 及其全部框、格线、原图和标注？');">
       <button class="danger ghost" type="submit">删除任务</button>
     </form>
   </div>
   <p class="notice bad" id="invalid-message" {% if state.grid_valid %}hidden{% endif %}></p>
+</section>
+
+<section class="card" id="image-card">
+  <div class="panel-head">
+    <h2>原图</h2>
+    <span class="muted" id="image-meta">
+      {% if state.image %}{{ state.image.filename }} · {{ state.image.width }}×{{ state.image.height }} · {{ state.image.mode }}{% else %}尚未上传原图{% endif %}
+    </span>
+  </div>
+  <p class="muted">
+    上传与 OCR 坐标对应的原图 PNG。格线按像素四舍五入后裁出的格子必须完整落在图内，
+    换图失败时保留原图和全部标注。
+  </p>
+  <form class="upload" method="post" enctype="multipart/form-data"
+        action="{{ url_for('upload_image', job_id=job.id) }}" id="image-form">
+    <input type="file" name="file" accept="image/png,.png" id="image-input">
+    <button type="submit" class="primary" id="image-submit">
+      {% if state.image %}更换原图{% else %}上传原图{% endif %}
+    </button>
+  </form>
 </section>
 
 <section class="card">
@@ -37,12 +60,13 @@
     <div class="canvas-wrap">
       <svg id="canvas" xmlns="http://www.w3.org/2000/svg" tabindex="0">
         <rect id="page-bg" x="0" y="0" width="1" height="1"></rect>
+        <image id="page-image" preserveAspectRatio="none" style="display:none"></image>
         <g id="grid-lines"></g>
         <g id="boxes"></g>
         <g id="line-hits"></g>
       </svg>
       <div class="hint muted">
-        点击文字框查看详情并归位。拖动棕色格线可移动；双击格线可删除。“应用格线”后重新计算归位。
+        点击文字框查看详情并归位；拖动棕色格线可移动，双击格线可删除。“应用格线”后重新计算归位与标注。
       </div>
     </div>
     <aside class="inspector" id="inspector">
@@ -64,8 +88,8 @@
   </div>
   <p class="muted">
     竖线必须恰好 4 条（左边界、两条分隔、右边界），横线至少 2 条。
-    增删或移动格线后，只有相交格及其边界都未变的人工决定会沿用，其余回到待核；
-    格线无效时会拒绝应用，保留原布局与归位结果。
+    增删或移动格线后，只有裁切范围和像素都与标注时一致的格子会沿用原文，其余提示重标；
+    格线无效时会拒绝应用，保留原布局、归位结果和标注。
   </p>
   <div class="line-editors">
     <label>竖线 x 坐标
@@ -78,6 +102,28 @@
     </label>
   </div>
   <p class="error" id="line-error" hidden></p>
+</section>
+
+<section class="card" id="cells-card">
+  <div class="panel-head">
+    <h2>核对格子（人工原文）</h2>
+    <span class="muted" id="cells-summary"></span>
+  </div>
+  <p class="muted">
+    点选已保存格线围出的格子，查看裁片并录入纸面原文。越界或裁不出图的格子不能标注。
+    下载核对包只收标注有效、且与待核文字框没有面积重叠的格子。
+  </p>
+  <div class="cell-layout">
+    <div class="cell-grid-wrap">
+      <p class="notice warn" id="cell-draft-warning" hidden>
+        画布上有未应用的格线改动；格子裁片按已保存的格线计算，请先“应用格线”再标注。
+      </p>
+      <div class="cell-grid" id="cell-grid"></div>
+    </div>
+    <aside class="cell-editor" id="cell-editor">
+      <p class="muted">点选一个格子查看裁片。</p>
+    </aside>
+  </div>
 </section>
 
 <section class="card">
@@ -100,7 +146,7 @@
   </table>
   <p class="muted" id="preview-empty" {% if state.rows %}hidden{% endif %}>暂无可导出的行。</p>
   <p class="notice warn" id="pending-notice" {% if not state.pending %}hidden{% endif %}>
-    还有 <span id="pending-count">{{ state.pending }}</span> 个文字框待核对，全部处理完才能下载。
+    还有 <span id="pending-count">{{ state.pending }}</span> 个文字框待核对，全部处理完才能下载三列 CSV。
   </p>
 </section>
 

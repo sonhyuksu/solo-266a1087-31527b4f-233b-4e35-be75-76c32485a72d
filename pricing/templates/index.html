@@ -5,12 +5,14 @@
   <h1>旧报纸价目表录入</h1>
   <p class="muted">
     上传单页 OCR CSV（框号、文字、矩形坐标），对照文字框划定行线与
-    品名 / 规格 / 批发价 三列，核对跨格框后导出三列 CSV。
+    品名 / 规格 / 批发价 三列，核对跨格框后导出三列 CSV。做 OCR 评测时再上传
+    同坐标的原图 PNG，逐格查看裁片、录入纸面原文，下载核对包 ZIP。
   </p>
   <form class="upload" method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data">
     <input type="file" name="file" accept=".csv,text/csv,text/plain" required>
     <button type="submit">上传并开始</button>
   </form>
+  <p class="muted">原图 PNG 可在任务页上传；坐标需与 OCR CSV 使用同一坐标系。</p>
   <details class="help">
     <summary>CSV 格式说明</summary>
     <p>表头可用中文或英文，例如：</p>
